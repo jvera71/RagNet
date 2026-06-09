@@ -1,0 +1,16 @@
+<Project>
+
+  <!-- Shared metadata for all RagNet projects. Per-project .csproj values take precedence. -->
+  <PropertyGroup>
+    <Product>RagNet</Product>
+    <Authors>RagNet contributors</Authors>
+    <Company>RagNet</Company>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/your-org/RagNet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/your-org/RagNet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+</Project>
