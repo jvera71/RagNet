@@ -95,7 +95,14 @@ public class CrossEncoderReranker : IDocumentReranker
             var response = await _crossEncoderClient.GetResponseAsync(prompt, cancellationToken: ct);
             RagNetMetrics.LlmCallsTotal.Add(1, new KeyValuePair<string, object?>("operation", "cross_encoder_rerank"));
 
-            return double.TryParse(response.Text?.Trim(), out double score) ? score : 0.0;
+            var responseText = response.Text ?? string.Empty;
+            var match = System.Text.RegularExpressions.Regex.Match(responseText, @"\b\d+(\.\d+)?\b|\b\.\d+\b");
+            if (match.Success && double.TryParse(match.Value, System.Globalization.CultureInfo.InvariantCulture, out double score))
+            {
+                return score;
+            }
+
+            return double.TryParse(responseText.Trim(), System.Globalization.CultureInfo.InvariantCulture, out double fallbackScore) ? fallbackScore : 0.0;
         }
         catch (OperationCanceledException)
         {

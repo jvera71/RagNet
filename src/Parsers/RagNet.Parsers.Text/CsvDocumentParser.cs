@@ -10,6 +10,24 @@ namespace RagNet.Parsers.Text;
 /// </summary>
 public class CsvDocumentParser : IDocumentParser
 {
+    private readonly int _maxRowsPerChunk;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CsvDocumentParser"/> class.
+    /// </summary>
+    public CsvDocumentParser() : this(100)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="CsvDocumentParser"/> class with custom chunk size.
+    /// </summary>
+    /// <param name="maxRowsPerChunk">Maximum number of data rows per chunked table node.</param>
+    public CsvDocumentParser(int maxRowsPerChunk)
+    {
+        _maxRowsPerChunk = Math.Max(1, maxRowsPerChunk);
+    }
+
     /// <summary>
     /// Supported file extensions for this parser.
     /// </summary>
@@ -44,22 +62,56 @@ public class CsvDocumentParser : IDocumentParser
             return rootNode;
         }
 
-        var sb = new StringBuilder();
-        foreach (var row in rows)
+        var headerRow = rows[0];
+        int totalDataRows = rows.Count - 1;
+
+        if (totalDataRows <= 0)
         {
-            sb.AppendLine(string.Join(" | ", row));
+            var sb = new StringBuilder();
+            sb.AppendLine(string.Join(" | ", headerRow));
+
+            var tableNode = new DocumentNode
+            {
+                NodeType = DocumentNodeType.Table,
+                Content = sb.ToString().Trim(),
+                Level = 1,
+                Metadata = new Dictionary<string, object> { { "rowCount", 1 } },
+                Children = new List<DocumentNode>()
+            };
+            ((List<DocumentNode>)rootNode.Children).Add(tableNode);
+        }
+        else
+        {
+            int chunkIndex = 1;
+            for (int i = 1; i < rows.Count; i += _maxRowsPerChunk)
+            {
+                var chunkRows = rows.Skip(i).Take(_maxRowsPerChunk).ToList();
+                var sb = new StringBuilder();
+
+                // Repeated header row
+                sb.AppendLine(string.Join(" | ", headerRow));
+
+                foreach (var row in chunkRows)
+                {
+                    sb.AppendLine(string.Join(" | ", row));
+                }
+
+                var tableNode = new DocumentNode
+                {
+                    NodeType = DocumentNodeType.Table,
+                    Content = sb.ToString().Trim(),
+                    Level = 1,
+                    Metadata = new Dictionary<string, object>
+                    {
+                        { "rowCount", chunkRows.Count + 1 },
+                        { "chunkIndex", chunkIndex++ }
+                    },
+                    Children = new List<DocumentNode>()
+                };
+                ((List<DocumentNode>)rootNode.Children).Add(tableNode);
+            }
         }
 
-        var tableNode = new DocumentNode
-        {
-            NodeType = DocumentNodeType.Table,
-            Content = sb.ToString().Trim(),
-            Level = 1,
-            Metadata = new Dictionary<string, object> { { "rowCount", rows.Count } },
-            Children = new List<DocumentNode>()
-        };
-
-        ((List<DocumentNode>)rootNode.Children).Add(tableNode);
         return rootNode;
     }
 

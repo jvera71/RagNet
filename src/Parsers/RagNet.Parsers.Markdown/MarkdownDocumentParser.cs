@@ -2,6 +2,7 @@ using System.Text;
 using Markdig;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
+using Markdig.Extensions.Tables;
 using RagNet.Abstractions;
 
 namespace RagNet.Parsers.Markdown;
@@ -54,14 +55,11 @@ public class MarkdownDocumentParser : IDocumentParser
 
     private void ProcessBlock(Block block, Stack<DocumentNode> sectionStack)
     {
-        var content = ExtractTextFromBlock(block);
-        if (string.IsNullOrWhiteSpace(content)) return;
-
-        DocumentNode? newNode = null;
-
         if (block is HeadingBlock headingBlock)
         {
             var level = headingBlock.Level;
+            var content = ExtractLeafText(headingBlock);
+            if (string.IsNullOrWhiteSpace(content)) return;
             
             // Pop sections from stack until we find a parent with a lower level.
             // Special rule: Level 1 and Level 2 headings are both treated as top-level siblings under the root.
@@ -78,7 +76,7 @@ public class MarkdownDocumentParser : IDocumentParser
                 }
             }
 
-            newNode = new DocumentNode
+            var headingNode = new DocumentNode
             {
                 NodeType = DocumentNodeType.Heading,
                 Content = content,
@@ -91,7 +89,7 @@ public class MarkdownDocumentParser : IDocumentParser
                 NodeType = DocumentNodeType.Section,
                 Content = content,
                 Level = level,
-                Children = new List<DocumentNode> { newNode }
+                Children = new List<DocumentNode> { headingNode }
             };
 
             ((List<DocumentNode>)sectionStack.Peek().Children).Add(sectionNode);
@@ -99,47 +97,178 @@ public class MarkdownDocumentParser : IDocumentParser
         }
         else
         {
-            var nodeType = block switch
+            var node = ParseBlock(block, sectionStack.Peek().Level + 1);
+            if (node != null)
             {
-                ParagraphBlock => DocumentNodeType.Paragraph,
-                ListBlock => DocumentNodeType.List,
-                FencedCodeBlock => DocumentNodeType.CodeBlock,
-                QuoteBlock => DocumentNodeType.Quote,
-                _ => DocumentNodeType.Paragraph
-            };
-
-            newNode = new DocumentNode
-            {
-                NodeType = nodeType,
-                Content = content,
-                Level = sectionStack.Peek().Level + 1,
-                Children = new List<DocumentNode>()
-            };
-
-            ((List<DocumentNode>)sectionStack.Peek().Children).Add(newNode);
+                ((List<DocumentNode>)sectionStack.Peek().Children).Add(node);
+            }
         }
     }
 
-    private string ExtractTextFromBlock(Block block)
+    private DocumentNode? ParseBlock(Block block, int level)
     {
         if (block is LeafBlock leafBlock)
         {
-            if (leafBlock.Inline != null)
+            var content = ExtractLeafText(leafBlock);
+            if (string.IsNullOrWhiteSpace(content)) return null;
+
+            var nodeType = block switch
             {
-                var sb = new StringBuilder();
-                AppendInlines(leafBlock.Inline, sb);
-                return sb.ToString().Trim();
+                ParagraphBlock => DocumentNodeType.Paragraph,
+                FencedCodeBlock or CodeBlock => DocumentNodeType.CodeBlock,
+                _ => DocumentNodeType.Paragraph
+            };
+
+            return new DocumentNode
+            {
+                NodeType = nodeType,
+                Content = content,
+                Level = level,
+                Children = new List<DocumentNode>()
+            };
+        }
+        else if (block is QuoteBlock quoteBlock)
+        {
+            var children = new List<DocumentNode>();
+            var contentBuilder = new StringBuilder();
+            foreach (var childBlock in quoteBlock)
+            {
+                var childNode = ParseBlock(childBlock, level + 1);
+                if (childNode != null)
+                {
+                    children.Add(childNode);
+                    contentBuilder.AppendLine(childNode.Content);
+                }
             }
 
-            if (leafBlock.Lines.Lines != null)
+            var content = contentBuilder.ToString().Trim();
+            if (string.IsNullOrWhiteSpace(content) && children.Count == 0) return null;
+
+            return new DocumentNode
             {
-                return leafBlock.Lines.ToString().Trim();
-            }
+                NodeType = DocumentNodeType.Quote,
+                Content = content,
+                Level = level,
+                Children = children
+            };
         }
-        
-        // For container blocks like lists, quote blocks, a more recursive extraction would be needed.
-        // Simplified here for the core structure.
-        return string.Empty; 
+        else if (block is ListBlock listBlock)
+        {
+            var children = new List<DocumentNode>();
+            foreach (var childBlock in listBlock)
+            {
+                var childNode = ParseBlock(childBlock, level + 1);
+                if (childNode != null)
+                {
+                    children.Add(childNode);
+                }
+            }
+
+            if (children.Count == 0) return null;
+
+            return new DocumentNode
+            {
+                NodeType = DocumentNodeType.List,
+                Content = string.Empty,
+                Level = level,
+                Children = children
+            };
+        }
+        else if (block is ListItemBlock listItemBlock)
+        {
+            var children = new List<DocumentNode>();
+            var contentBuilder = new StringBuilder();
+            foreach (var childBlock in listItemBlock)
+            {
+                var childNode = ParseBlock(childBlock, level + 1);
+                if (childNode != null)
+                {
+                    children.Add(childNode);
+                    contentBuilder.AppendLine(childNode.Content);
+                }
+            }
+
+            var content = contentBuilder.ToString().Trim();
+            if (string.IsNullOrWhiteSpace(content) && children.Count == 0) return null;
+
+            return new DocumentNode
+            {
+                NodeType = DocumentNodeType.ListItem,
+                Content = content,
+                Level = level,
+                Children = children
+            };
+        }
+        else if (block is Table table)
+        {
+            var sb = new StringBuilder();
+            var children = new List<DocumentNode>();
+
+            foreach (var rowObj in table)
+            {
+                if (rowObj is not TableRow row) continue;
+
+                var rowContent = new List<string>();
+                foreach (var cellObj in row)
+                {
+                    if (cellObj is not TableCell cell) continue;
+
+                    var cellContentBuilder = new StringBuilder();
+                    foreach (var cellBlock in cell)
+                    {
+                        var cellNode = ParseBlock(cellBlock, level + 3);
+                        if (cellNode != null)
+                        {
+                            cellContentBuilder.Append(cellNode.Content).Append(" ");
+                        }
+                    }
+                    rowContent.Add(cellContentBuilder.ToString().Trim());
+                }
+
+                var rowText = string.Join(" | ", rowContent);
+                if (!string.IsNullOrWhiteSpace(rowText))
+                {
+                    sb.AppendLine(rowText);
+                    children.Add(new DocumentNode
+                    {
+                        NodeType = DocumentNodeType.TableRow,
+                        Content = rowText,
+                        Level = level + 2,
+                        Children = new List<DocumentNode>()
+                    });
+                }
+            }
+
+            var tableText = sb.ToString().Trim();
+            if (string.IsNullOrWhiteSpace(tableText)) return null;
+
+            return new DocumentNode
+            {
+                NodeType = DocumentNodeType.Table,
+                Content = tableText,
+                Level = level,
+                Children = children
+            };
+        }
+
+        return null;
+    }
+
+    private string ExtractLeafText(LeafBlock leafBlock)
+    {
+        if (leafBlock.Inline != null)
+        {
+            var sb = new StringBuilder();
+            AppendInlines(leafBlock.Inline, sb);
+            return sb.ToString().Trim();
+        }
+
+        if (leafBlock.Lines.Lines != null)
+        {
+            return leafBlock.Lines.ToString().Trim();
+        }
+
+        return string.Empty;
     }
 
     private void AppendInlines(ContainerInline container, StringBuilder sb)

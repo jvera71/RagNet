@@ -22,4 +22,9 @@ public class EmbeddingSimilarityChunkerOptions
     /// (compares with the group average, not just the last element).
     /// </summary>
     public int WindowSize { get; set; } = 3;
+
+    /// <summary>
+    /// Maximum number of texts to embed in a single batch.
+    /// </summary>
+    public int MaxBatchSize { get; set; } = 50;
 }

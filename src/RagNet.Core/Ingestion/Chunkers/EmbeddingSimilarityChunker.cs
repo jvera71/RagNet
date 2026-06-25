@@ -39,10 +39,18 @@ public class EmbeddingSimilarityChunker : ISemanticChunker
         var paragraphs = FlattenToParagraphs(rootNode);
         if (paragraphs.Count == 0) return Enumerable.Empty<RagDocument>();
 
-        // Generate embeddings for all paragraphs
+        // Generate embeddings for all paragraphs in batches
         var textsToEmbed = paragraphs.Select(p => p.text).ToList();
-        var embeddings = await _embeddingGenerator.GenerateAsync(textsToEmbed, cancellationToken: ct);
-        var vectors = embeddings.Select(e => e.Vector.ToArray()).ToList();
+        var vectors = new List<float[]>();
+        int batchSize = Math.Max(1, _options.MaxBatchSize);
+        var batches = textsToEmbed.Chunk(batchSize);
+
+        foreach (var batch in batches)
+        {
+            ct.ThrowIfCancellationRequested();
+            var batchEmbeddings = await _embeddingGenerator.GenerateAsync(batch, cancellationToken: ct);
+            vectors.AddRange(batchEmbeddings.Select(e => e.Vector.ToArray()));
+        }
 
         var chunks = new List<RagDocument>();
         var currentIndices = new List<int>();
@@ -161,7 +169,7 @@ public class EmbeddingSimilarityChunker : ISemanticChunker
         {
             currentTitle = node.Content;
         }
-        else if (node.NodeType == DocumentNodeType.Paragraph || node.NodeType == DocumentNodeType.ListItem)
+        else if (node.NodeType == DocumentNodeType.Paragraph || node.NodeType == DocumentNodeType.ListItem || node.NodeType == DocumentNodeType.Table || node.NodeType == DocumentNodeType.Quote || node.NodeType == DocumentNodeType.CodeBlock)
         {
             if (!string.IsNullOrWhiteSpace(node.Content))
             {

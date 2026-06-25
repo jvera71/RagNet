@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using RagNet.Abstractions;
 using RagNet.Core.Ingestion;
 using RagNet.Core.Ingestion.Enrichment;
+using RagNet.Core.Models;
 using RagNet.Core.Options;
 
 namespace RagNet;
@@ -9,14 +10,14 @@ namespace RagNet;
 /// <summary>
 /// Builder for configuring the ingestion pipeline fluently.
 /// </summary>
-public class IngestionPipelineBuilder
+public class IngestionPipelineBuilder<TRecord> where TRecord : class
 {
-    private readonly IServiceCollection _services;
-    private readonly Action<string>? _onCollectionNameChanged;
-    private int _embeddingBatchSize = 50;
+    protected readonly IServiceCollection _services;
+    protected readonly Action<string>? _onCollectionNameChanged;
+    protected int _embeddingBatchSize = 50;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="IngestionPipelineBuilder"/> class.
+    /// Initializes a new instance of the <see cref="IngestionPipelineBuilder{TRecord}"/> class.
     /// </summary>
     /// <param name="services">The service collection.</param>
     public IngestionPipelineBuilder(IServiceCollection services)
@@ -25,7 +26,7 @@ public class IngestionPipelineBuilder
     }
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="IngestionPipelineBuilder"/> class.
+    /// Initializes a new instance of the <see cref="IngestionPipelineBuilder{TRecord}"/> class.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="onCollectionNameChanged">Callback invoked when the collection name is set, so the
@@ -34,10 +35,6 @@ public class IngestionPipelineBuilder
     {
         _services = services;
         _onCollectionNameChanged = onCollectionNameChanged;
-
-        // Register default components
-        _services.AddTransient<EmbeddingBatcher>(sp => new EmbeddingBatcher(_embeddingBatchSize));
-        _services.AddTransient<IIngestionPipeline, IngestionPipeline>();
     }
 
     /// <summary>
@@ -45,7 +42,7 @@ public class IngestionPipelineBuilder
     /// </summary>
     /// <typeparam name="TParser">The type of the parser.</typeparam>
     /// <returns>The builder instance.</returns>
-    public IngestionPipelineBuilder AddParser<TParser>()
+    public IngestionPipelineBuilder<TRecord> AddParser<TParser>()
         where TParser : class, IDocumentParser
     {
         _services.AddTransient<IDocumentParser, TParser>();
@@ -58,7 +55,7 @@ public class IngestionPipelineBuilder
     /// <typeparam name="TChunker">The type of the chunker.</typeparam>
     /// <param name="configure">Optional configuration action.</param>
     /// <returns>The builder instance.</returns>
-    public IngestionPipelineBuilder UseSemanticChunker<TChunker>(Action<object>? configure = null)
+    public IngestionPipelineBuilder<TRecord> UseSemanticChunker<TChunker>(Action<object>? configure = null)
         where TChunker : class, ISemanticChunker
     {
         _services.AddTransient<ISemanticChunker, TChunker>();
@@ -72,7 +69,7 @@ public class IngestionPipelineBuilder
     /// <param name="extractKeywords">Whether to extract keywords.</param>
     /// <param name="generateSummary">Whether to generate a summary.</param>
     /// <returns>The builder instance.</returns>
-    public IngestionPipelineBuilder UseLLMMetadataEnrichment(
+    public IngestionPipelineBuilder<TRecord> UseLLMMetadataEnrichment(
         bool extractEntities = true,
         bool extractKeywords = true,
         bool generateSummary = true)
@@ -92,11 +89,9 @@ public class IngestionPipelineBuilder
     /// </summary>
     /// <param name="batchSize">The batch size.</param>
     /// <returns>The builder instance.</returns>
-    public IngestionPipelineBuilder WithEmbeddingBatchSize(int batchSize)
+    public IngestionPipelineBuilder<TRecord> WithEmbeddingBatchSize(int batchSize)
     {
         _embeddingBatchSize = batchSize;
-        // Re-register with new size
-        _services.AddTransient<EmbeddingBatcher>(sp => new EmbeddingBatcher(_embeddingBatchSize));
         return this;
     }
 
@@ -107,7 +102,7 @@ public class IngestionPipelineBuilder
     /// </summary>
     /// <param name="collectionName">The collection name.</param>
     /// <returns>The builder instance.</returns>
-    public IngestionPipelineBuilder UseCollection(string collectionName)
+    public IngestionPipelineBuilder<TRecord> UseCollection(string collectionName)
     {
         if (!string.IsNullOrWhiteSpace(collectionName))
         {
@@ -119,8 +114,82 @@ public class IngestionPipelineBuilder
     /// <summary>
     /// Validates and finalizes ingestion configuration.
     /// </summary>
-    internal void Build()
+    internal virtual void Build()
     {
-        // Optional validation or delayed registrations can occur here.
+        _services.AddTransient<EmbeddingBatcher>(sp => new EmbeddingBatcher(_embeddingBatchSize));
+        _services.AddTransient<IIngestionPipeline, IngestionPipeline<TRecord>>();
+    }
+}
+
+/// <summary>
+/// Non-generic builder for configuring the ingestion pipeline fluently, using <see cref="DefaultRagVectorRecord"/>.
+/// </summary>
+public class IngestionPipelineBuilder : IngestionPipelineBuilder<DefaultRagVectorRecord>
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="IngestionPipelineBuilder"/> class.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    public IngestionPipelineBuilder(IServiceCollection services)
+        : base(services, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="IngestionPipelineBuilder"/> class.
+    /// </summary>
+    internal IngestionPipelineBuilder(IServiceCollection services, Action<string>? onCollectionNameChanged)
+        : base(services, onCollectionNameChanged)
+    {
+    }
+
+    /// <summary>
+    /// Registers a document parser.
+    /// </summary>
+    public new IngestionPipelineBuilder AddParser<TParser>()
+        where TParser : class, IDocumentParser
+    {
+        base.AddParser<TParser>();
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the semantic chunker.
+    /// </summary>
+    public new IngestionPipelineBuilder UseSemanticChunker<TChunker>(Action<object>? configure = null)
+        where TChunker : class, ISemanticChunker
+    {
+        base.UseSemanticChunker<TChunker>(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Enables LLM-based metadata enrichment.
+    /// </summary>
+    public new IngestionPipelineBuilder UseLLMMetadataEnrichment(
+        bool extractEntities = true,
+        bool extractKeywords = true,
+        bool generateSummary = true)
+    {
+        base.UseLLMMetadataEnrichment(extractEntities, extractKeywords, generateSummary);
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the embedding batch size.
+    /// </summary>
+    public new IngestionPipelineBuilder WithEmbeddingBatchSize(int batchSize)
+    {
+        base.WithEmbeddingBatchSize(batchSize);
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the target vector collection name.
+    /// </summary>
+    public new IngestionPipelineBuilder UseCollection(string collectionName)
+    {
+        base.UseCollection(collectionName);
+        return this;
     }
 }

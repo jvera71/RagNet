@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.VectorData;
@@ -9,31 +10,28 @@ namespace RagNet.Core.Retrieval.Retrievers;
 /// <summary>
 /// Retrieves documents based on vector similarity search using MEVD.
 /// </summary>
-public class VectorRetriever : IRetriever
+public class VectorRetriever<TRecord> : IRetriever where TRecord : class
 {
     private readonly IEmbeddingGenerator<string, Embedding<float>> _embeddingGenerator;
-    private readonly VectorStoreCollection<string, DefaultRagVectorRecord> _collection;
+    private readonly VectorStoreCollection<string, TRecord> _collection;
+    private readonly IRagDocumentMapper<TRecord> _mapper;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="VectorRetriever"/> class.
+    /// Initializes a new instance of the <see cref="VectorRetriever{TRecord}"/> class.
     /// </summary>
-    /// <param name="embeddingGenerator">The generator used to embed the query.</param>
-    /// <param name="collection">The vector store collection.</param>
     public VectorRetriever(
         IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
-        VectorStoreCollection<string, DefaultRagVectorRecord> collection)
+        VectorStoreCollection<string, TRecord> collection,
+        IRagDocumentMapper<TRecord> mapper)
     {
         _embeddingGenerator = embeddingGenerator;
         _collection = collection;
+        _mapper = mapper;
     }
 
     /// <summary>
     /// Searches for and returns the most relevant documents for the given query using vector similarity.
     /// </summary>
-    /// <param name="query">Original user query.</param>
-    /// <param name="topK">Maximum number of documents to return.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>Documents ordered by descending vector similarity.</returns>
     public async Task<IEnumerable<RagDocument>> RetrieveAsync(string query, int topK, CancellationToken ct = default)
     {
         // 1. Generate query embedding
@@ -43,47 +41,41 @@ public class VectorRetriever : IRetriever
         var searchResults = _collection.SearchAsync(
             queryEmbedding.Vector,
             topK,
-            new VectorSearchOptions<DefaultRagVectorRecord>(),
+            new VectorSearchOptions<TRecord>(),
             ct);
 
         // 3. Map results to RagDocument
         var results = new List<RagDocument>();
         await foreach (var result in searchResults.WithCancellation(ct))
         {
-            var record = result.Record;
+            var doc = _mapper.FromRecord(result.Record);
             
-            // Reconstruct Metadata
-            Dictionary<string, object> metadata = new();
-            if (!string.IsNullOrEmpty(record.MetadataJson))
+            // Include score in Metadata["_score"]
+            var newMetadata = new Dictionary<string, object>(doc.Metadata)
             {
-                metadata = JsonSerializer.Deserialize<Dictionary<string, object>>(record.MetadataJson) ?? new();
-            }
+                ["_score"] = result.Score ?? 0.0
+            };
 
-            metadata["source"] = record.Source;
-            metadata["section"] = record.Section;
-            metadata["summary"] = record.Summary;
-            
-            if (!string.IsNullOrEmpty(record.Keywords))
-            {
-                metadata["keywords"] = record.Keywords.Split(", ", StringSplitOptions.RemoveEmptyEntries);
-            }
-            
-            if (!string.IsNullOrEmpty(record.EntitiesJson))
-            {
-                metadata["entities"] = JsonSerializer.Deserialize<string[]>(record.EntitiesJson) ?? Array.Empty<string>();
-            }
-
-            // 4. Include score in Metadata["_score"]
-            metadata["_score"] = result.Score ?? 0.0;
-
-            results.Add(new RagDocument(
-                Id: record.Id,
-                Content: record.Content,
-                Vector: record.Vector,
-                Metadata: metadata
-            ));
+            results.Add(doc with { Metadata = newMetadata });
         }
 
         return results;
+    }
+}
+
+/// <summary>
+/// Retrieves documents based on vector similarity search using MEVD (DefaultRagVectorRecord version).
+/// </summary>
+public class VectorRetriever : VectorRetriever<DefaultRagVectorRecord>
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="VectorRetriever"/> class.
+    /// </summary>
+    public VectorRetriever(
+        IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
+        VectorStoreCollection<string, DefaultRagVectorRecord> collection,
+        IRagDocumentMapper<DefaultRagVectorRecord> mapper)
+        : base(embeddingGenerator, collection, mapper)
+    {
     }
 }

@@ -50,6 +50,7 @@ public class GenerationMiddleware
             activity?.SetTag("ragnet.generation.citation_count", response.Citations.Count);
             activity?.SetStatus(ActivityStatusCode.Ok);
 
+            context.Response = response;
             return response;
         }
         catch (Exception ex)

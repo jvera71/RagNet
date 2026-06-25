@@ -68,7 +68,15 @@ public class SemanticCache
             // Honor TTL if configured.
             if (_maxAge is not null && DateTimeOffset.UtcNow - bestMatch.Record.CreatedAt > _maxAge)
             {
-                _logger?.LogDebug("Semantic cache entry expired for query '{Query}'.", query);
+                _logger?.LogDebug("Semantic cache entry expired for query '{Query}'. Deleting from store.", query);
+                try
+                {
+                    await _cache.DeleteAsync(bestMatch.Record.Id, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "Failed to delete expired semantic cache entry '{Id}'.", bestMatch.Record.Id);
+                }
                 return null;
             }
 

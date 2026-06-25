@@ -18,7 +18,7 @@ namespace RagNet;
 /// Each step is composed as a middleware that resolves its dependencies from the
 /// per-request scope exposed via <see cref="RagPipelineContext.Services"/>.
 /// </summary>
-public class RagPipelineBuilder
+public class RagPipelineBuilder<TRecord> where TRecord : class
 {
     internal const string VectorRetrieverKey = "ragnet-vector";
     internal const string KeywordRetrieverKey = "ragnet-keyword";
@@ -28,7 +28,7 @@ public class RagPipelineBuilder
     private Func<IServiceProvider, IRagGenerator>? _generatorResolver;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="RagPipelineBuilder"/> class.
+    /// Initializes a new instance of the <see cref="RagPipelineBuilder{TRecord}"/> class.
     /// </summary>
     /// <param name="services">The service collection.</param>
     internal RagPipelineBuilder(IServiceCollection services)
@@ -41,14 +41,15 @@ public class RagPipelineBuilder
     /// </summary>
     /// <typeparam name="TTransformer">The type of the query transformer.</typeparam>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseQueryTransformation<TTransformer>()
+    public RagPipelineBuilder<TRecord> UseQueryTransformation<TTransformer>()
         where TTransformer : class, IQueryTransformer
     {
         _services.TryAddTransient<TTransformer>();
         _middlewares.Add(next => ctx =>
         {
             var transformer = ctx.Services.GetRequiredService<TTransformer>();
-            return new QueryTransformationMiddleware(next, transformer).InvokeAsync(ctx);
+            var sanitizer = ctx.Services.GetRequiredService<IInputSanitizer>();
+            return new QueryTransformationMiddleware(next, transformer, sanitizer).InvokeAsync(ctx);
         });
         return this;
     }
@@ -59,7 +60,7 @@ public class RagPipelineBuilder
     /// <typeparam name="TRetriever">The retriever type.</typeparam>
     /// <param name="topK">The maximum number of documents to retrieve per query.</param>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseRetrieval<TRetriever>(int topK = 20)
+    public RagPipelineBuilder<TRecord> UseRetrieval<TRetriever>(int topK = 20)
         where TRetriever : class, IRetriever
     {
         _services.TryAddTransient<TRetriever>();
@@ -76,12 +77,12 @@ public class RagPipelineBuilder
     /// </summary>
     /// <param name="topK">The maximum number of documents to retrieve.</param>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseVectorRetrieval(int topK = 20)
+    public RagPipelineBuilder<TRecord> UseVectorRetrieval(int topK = 20)
     {
-        _services.TryAddTransient<VectorRetriever>();
+        _services.TryAddTransient<VectorRetriever<TRecord>>();
         _middlewares.Add(next => ctx =>
         {
-            var retriever = ctx.Services.GetRequiredService<VectorRetriever>();
+            var retriever = ctx.Services.GetRequiredService<VectorRetriever<TRecord>>();
             return new RetrievalMiddleware(next, retriever, topK).InvokeAsync(ctx);
         });
         return this;
@@ -94,10 +95,10 @@ public class RagPipelineBuilder
     /// <param name="alpha">RRF balance between vector (1.0) and keyword (0.0).</param>
     /// <param name="expandedTopK">The top-K to retrieve per sub-retriever before fusion.</param>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseHybridRetrieval(double alpha = 0.5, int expandedTopK = 20)
+    public RagPipelineBuilder<TRecord> UseHybridRetrieval(double alpha = 0.5, int expandedTopK = 20)
     {
-        _services.AddKeyedTransient<IRetriever, VectorRetriever>(VectorRetrieverKey);
-        _services.AddKeyedTransient<IRetriever, KeywordRetriever>(KeywordRetrieverKey);
+        _services.AddKeyedTransient<IRetriever, VectorRetriever<TRecord>>(VectorRetrieverKey);
+        _services.AddKeyedTransient<IRetriever, KeywordRetriever<TRecord>>(KeywordRetrieverKey);
         _services.Configure<HybridRetrieverOptions>(o =>
         {
             o.Alpha = alpha;
@@ -122,7 +123,7 @@ public class RagPipelineBuilder
     /// <typeparam name="TReranker">The type of the document reranker.</typeparam>
     /// <param name="topK">The final top-K documents to return.</param>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseReranking<TReranker>(int topK = 5)
+    public RagPipelineBuilder<TRecord> UseReranking<TReranker>(int topK = 5)
         where TReranker : class, IDocumentReranker
     {
         _services.TryAddTransient<TReranker>();
@@ -140,13 +141,7 @@ public class RagPipelineBuilder
     /// produced response is stored for future semantically-similar queries.
     /// Requires a registered <see cref="VectorStore"/> and <see cref="IEmbeddingGenerator{TInput, TEmbedding}"/>.
     /// </summary>
-    /// <param name="similarityThreshold">Minimum cosine similarity to treat as a hit.</param>
-    /// <param name="maxAge">Optional maximum age for cached entries.</param>
-    /// <param name="collectionName">Vector collection used to store cached responses.</param>
-    /// <param name="vectorDimensions">Optional embedding vector dimension for the cache collection.</param>
-    /// <param name="distanceFunction">Optional distance function (defaults to cosine similarity).</param>
-    /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseSemanticCache(
+    public RagPipelineBuilder<TRecord> UseSemanticCache(
         double similarityThreshold = 0.95,
         TimeSpan? maxAge = null,
         string collectionName = "ragnet-semantic-cache",
@@ -156,9 +151,33 @@ public class RagPipelineBuilder
         _services.TryAddTransient<VectorStoreCollection<string, CacheRecord>>(sp =>
         {
             var store = sp.GetRequiredService<VectorStore>();
-            var definition = vectorDimensions.HasValue
-                ? RagNetVectorSchema.CreateCacheDefinition(vectorDimensions.Value, distanceFunction)
-                : null;
+            
+            int dims = 1536;
+            if (vectorDimensions.HasValue)
+            {
+                dims = vectorDimensions.Value;
+            }
+            else
+            {
+                var embeddings = sp.GetService<IEmbeddingGenerator<string, Embedding<float>>>();
+                if (embeddings != null)
+                {
+                    try
+                    {
+                        var dummy = embeddings.GenerateAsync("dummy").GetAwaiter().GetResult();
+                        if (dummy.Vector.Length > 0)
+                        {
+                            dims = dummy.Vector.Length;
+                        }
+                    }
+                    catch
+                    {
+                        // Fallback on exception (e.g. model offline during startup)
+                    }
+                }
+            }
+
+            var definition = RagNetVectorSchema.CreateCacheDefinition(dims, distanceFunction);
             return store.GetCollection<string, CacheRecord>(collectionName, definition);
         });
 
@@ -200,7 +219,7 @@ public class RagPipelineBuilder
     /// Configures the pipeline to generate responses using the registered <see cref="IRagGenerator"/>.
     /// </summary>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseGenerator()
+    public RagPipelineBuilder<TRecord> UseGenerator()
     {
         _generatorResolver = sp => sp.GetRequiredService<IRagGenerator>();
         return this;
@@ -211,7 +230,7 @@ public class RagPipelineBuilder
     /// </summary>
     /// <typeparam name="TGenerator">The generator type.</typeparam>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseGenerator<TGenerator>()
+    public RagPipelineBuilder<TRecord> UseGenerator<TGenerator>()
         where TGenerator : class, IRagGenerator
     {
         _services.TryAddTransient<TGenerator>();
@@ -225,7 +244,7 @@ public class RagPipelineBuilder
     /// </summary>
     /// <param name="configure">Reserved for future use.</param>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder UseSemanticKernelGenerator(Action<object>? configure = null)
+    public RagPipelineBuilder<TRecord> UseSemanticKernelGenerator(Action<object>? configure = null)
     {
         return UseGenerator();
     }
@@ -235,7 +254,7 @@ public class RagPipelineBuilder
     /// </summary>
     /// <param name="middleware">The middleware logic.</param>
     /// <returns>The builder instance.</returns>
-    public RagPipelineBuilder Use(
+    public RagPipelineBuilder<TRecord> Use(
         Func<RagPipelineContext, Func<RagPipelineContext, Task<RagResponse>>, Task<RagResponse>> middleware)
     {
         _middlewares.Add(next => ctx => middleware(ctx, c => next(c)));
@@ -286,4 +305,84 @@ public class RagPipelineBuilder
     }
 
     private static RagResponse EmptyResponse() => new() { Answer = string.Empty };
+}
+
+/// <summary>
+/// Non-generic pipeline builder for backwards compatibility, using <see cref="DefaultRagVectorRecord"/>.
+/// </summary>
+public class RagPipelineBuilder : RagPipelineBuilder<DefaultRagVectorRecord>
+{
+    internal RagPipelineBuilder(IServiceCollection services) : base(services)
+    {
+    }
+
+    public new RagPipelineBuilder UseQueryTransformation<TTransformer>()
+        where TTransformer : class, IQueryTransformer
+    {
+        base.UseQueryTransformation<TTransformer>();
+        return this;
+    }
+
+    public new RagPipelineBuilder UseRetrieval<TRetriever>(int topK = 20)
+        where TRetriever : class, IRetriever
+    {
+        base.UseRetrieval<TRetriever>(topK);
+        return this;
+    }
+
+    public new RagPipelineBuilder UseVectorRetrieval(int topK = 20)
+    {
+        base.UseVectorRetrieval(topK);
+        return this;
+    }
+
+    public new RagPipelineBuilder UseHybridRetrieval(double alpha = 0.5, int expandedTopK = 20)
+    {
+        base.UseHybridRetrieval(alpha, expandedTopK);
+        return this;
+    }
+
+    public new RagPipelineBuilder UseReranking<TReranker>(int topK = 5)
+        where TReranker : class, IDocumentReranker
+    {
+        base.UseReranking<TReranker>(topK);
+        return this;
+    }
+
+    public new RagPipelineBuilder UseSemanticCache(
+        double similarityThreshold = 0.95,
+        TimeSpan? maxAge = null,
+        string collectionName = "ragnet-semantic-cache",
+        int? vectorDimensions = null,
+        string? distanceFunction = null)
+    {
+        base.UseSemanticCache(similarityThreshold, maxAge, collectionName, vectorDimensions, distanceFunction);
+        return this;
+    }
+
+    public new RagPipelineBuilder UseGenerator()
+    {
+        base.UseGenerator();
+        return this;
+    }
+
+    public new RagPipelineBuilder UseGenerator<TGenerator>()
+        where TGenerator : class, IRagGenerator
+    {
+        base.UseGenerator<TGenerator>();
+        return this;
+    }
+
+    public new RagPipelineBuilder UseSemanticKernelGenerator(Action<object>? configure = null)
+    {
+        base.UseSemanticKernelGenerator(configure);
+        return this;
+    }
+
+    public new RagPipelineBuilder Use(
+        Func<RagPipelineContext, Func<RagPipelineContext, Task<RagResponse>>, Task<RagResponse>> middleware)
+    {
+        base.Use(middleware);
+        return this;
+    }
 }

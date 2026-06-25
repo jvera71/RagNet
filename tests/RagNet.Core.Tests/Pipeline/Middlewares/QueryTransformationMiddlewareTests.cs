@@ -29,7 +29,11 @@ public class QueryTransformationMiddlewareTests
             return Task.FromResult(expectedResponse);
         };
 
-        var middleware = new QueryTransformationMiddleware(next, mockTransformer.Object);
+        var mockSanitizer = new Mock<IInputSanitizer>();
+        mockSanitizer.Setup(s => s.Sanitize(It.IsAny<string>()))
+            .Returns<string>(q => q);
+
+        var middleware = new QueryTransformationMiddleware(next, mockTransformer.Object, mockSanitizer.Object);
 
         // Act
         var response = await middleware.InvokeAsync(context);

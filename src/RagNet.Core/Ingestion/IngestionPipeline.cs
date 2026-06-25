@@ -12,7 +12,7 @@ namespace RagNet.Core.Ingestion;
 /// Default implementation of the ingestion pipeline that orchestrates
 /// parsing, chunking, enrichment, embedding, and storage.
 /// </summary>
-public class IngestionPipeline : IIngestionPipeline
+public class IngestionPipeline<TRecord> : IIngestionPipeline where TRecord : class
 {
     private const int MaxUpsertAttempts = 3;
 
@@ -20,25 +20,28 @@ public class IngestionPipeline : IIngestionPipeline
     private readonly ISemanticChunker _chunker;
     private readonly IMetadataEnricher? _enricher;
     private readonly IEmbeddingGenerator<string, Embedding<float>>? _embeddingGenerator;
-    private readonly VectorStoreCollection<string, DefaultRagVectorRecord> _vectorCollection;
+    private readonly VectorStoreCollection<string, TRecord> _vectorCollection;
+    private readonly IRagDocumentMapper<TRecord> _mapper;
     private readonly EmbeddingBatcher _embeddingBatcher;
-    private readonly ILogger<IngestionPipeline>? _logger;
+    private readonly ILogger<IngestionPipeline<TRecord>>? _logger;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="IngestionPipeline"/> class.
+    /// Initializes a new instance of the <see cref="IngestionPipeline{TRecord}"/> class.
     /// </summary>
     public IngestionPipeline(
         IEnumerable<IDocumentParser> parsers,
         ISemanticChunker chunker,
-        VectorStoreCollection<string, DefaultRagVectorRecord> vectorCollection,
+        VectorStoreCollection<string, TRecord> vectorCollection,
+        IRagDocumentMapper<TRecord> mapper,
         IMetadataEnricher? enricher = null,
         IEmbeddingGenerator<string, Embedding<float>>? embeddingGenerator = null,
         EmbeddingBatcher? embeddingBatcher = null,
-        ILogger<IngestionPipeline>? logger = null)
+        ILogger<IngestionPipeline<TRecord>>? logger = null)
     {
         _parsers = parsers;
         _chunker = chunker;
         _vectorCollection = vectorCollection;
+        _mapper = mapper;
         _enricher = enricher;
         _embeddingGenerator = embeddingGenerator;
         _embeddingBatcher = embeddingBatcher ?? new EmbeddingBatcher();
@@ -91,15 +94,17 @@ public class IngestionPipeline : IIngestionPipeline
             }
 
             // 6. Map to Vector Records
-            var mappedRecords = chunkList.Select(MapToVectorRecord).ToList();
+            var mappedRecords = chunkList.Select(_mapper.ToRecord).ToList();
 
             // 7. Store
             await _vectorCollection.EnsureCollectionExistsAsync(cancellationToken: ct);
 
-            foreach (var record in mappedRecords)
+            for (int i = 0; i < mappedRecords.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                await UpsertWithRetryAsync(record, ct);
+                var record = mappedRecords[i];
+                var originalDoc = chunkList[i];
+                await UpsertWithRetryAsync(record, originalDoc.Id, ct);
             }
 
             stopwatch.Stop();
@@ -136,7 +141,7 @@ public class IngestionPipeline : IIngestionPipeline
         }
     }
 
-    private async Task UpsertWithRetryAsync(DefaultRagVectorRecord record, CancellationToken ct)
+    private async Task UpsertWithRetryAsync(TRecord record, string recordId, CancellationToken ct)
     {
         for (int attempt = 1; ; attempt++)
         {
@@ -150,43 +155,9 @@ public class IngestionPipeline : IIngestionPipeline
                 var delay = TimeSpan.FromMilliseconds(200 * attempt);
                 _logger?.LogWarning(ex,
                     "Upsert attempt {Attempt}/{Max} failed for record '{Id}'. Retrying in {Delay}ms.",
-                    attempt, MaxUpsertAttempts, record.Id, delay.TotalMilliseconds);
+                    attempt, MaxUpsertAttempts, recordId, delay.TotalMilliseconds);
                 await Task.Delay(delay, ct);
             }
         }
-    }
-
-    private DefaultRagVectorRecord MapToVectorRecord(RagDocument doc)
-    {
-        doc.Metadata.TryGetValue("source", out var source);
-        doc.Metadata.TryGetValue("section", out var section);
-        doc.Metadata.TryGetValue("summary", out var summary);
-
-        string keywords = string.Empty;
-        if (doc.Metadata.TryGetValue("keywords", out var kwObj) && kwObj is string[] kwArray)
-        {
-            keywords = string.Join(", ", kwArray);
-        }
-
-        string entitiesJson = string.Empty;
-        if (doc.Metadata.TryGetValue("entities", out var entObj))
-        {
-            entitiesJson = System.Text.Json.JsonSerializer.Serialize(entObj);
-        }
-
-        string metadataJson = System.Text.Json.JsonSerializer.Serialize(doc.Metadata);
-
-        return new DefaultRagVectorRecord
-        {
-            Id = doc.Id,
-            Content = doc.Content,
-            Source = source?.ToString() ?? string.Empty,
-            Section = section?.ToString() ?? string.Empty,
-            Keywords = keywords,
-            Summary = summary?.ToString() ?? string.Empty,
-            EntitiesJson = entitiesJson,
-            MetadataJson = metadataJson,
-            Vector = doc.Vector
-        };
     }
 }

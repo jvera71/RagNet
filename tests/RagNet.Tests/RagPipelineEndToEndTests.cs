@@ -130,4 +130,83 @@ public class RagPipelineEndToEndTests
             yield return new StreamingRagResponse { ContentFragment = string.Empty, IsComplete = true };
         }
     }
+
+    [Fact]
+    public async Task ExecuteAsync_WithCustomRecordType_CompilesAndRuns()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        
+        // Register required dependencies for CustomVectorRecord
+        services.AddSingleton<IRagDocumentMapper<CustomVectorRecord>, CustomDocumentMapper>();
+        
+        services.AddAdvancedRag<CustomVectorRecord>(rag =>
+        {
+            rag.AddPipeline("default", pipeline =>
+            {
+                pipeline
+                    .UseRetrieval<FakeCustomRetriever>(topK: 10)
+                    .UseGenerator<FakeGenerator>();
+            });
+        });
+
+        var provider = services.BuildServiceProvider();
+        var pipeline = provider.GetRequiredService<IRagPipeline>();
+
+        // Act
+        var response = await pipeline.ExecuteAsync("query");
+
+        // Assert
+        response.Should().NotBeNull();
+        response.Answer.Should().Contain("ctx=1");
+        response.Citations.First().SourceContent.Should().Be("custom content");
+    }
+
+    public sealed class CustomVectorRecord
+    {
+        public string Id { get; set; } = string.Empty;
+        public string TextContent { get; set; } = string.Empty;
+        public string Category { get; set; } = string.Empty;
+        public ReadOnlyMemory<float> Embedding { get; set; }
+    }
+
+    public sealed class CustomDocumentMapper : IRagDocumentMapper<CustomVectorRecord>
+    {
+        public CustomVectorRecord ToRecord(RagDocument document) => new CustomVectorRecord
+        {
+            Id = document.Id,
+            TextContent = document.Content,
+            Category = document.Metadata.GetValueOrDefault("category")?.ToString() ?? string.Empty,
+            Embedding = document.Vector
+        };
+
+        public RagDocument FromRecord(CustomVectorRecord record) => new RagDocument(
+            Id: record.Id,
+            Content: record.TextContent,
+            Vector: record.Embedding,
+            Metadata: new Dictionary<string, object> { ["category"] = record.Category }
+        );
+    }
+
+    public sealed class FakeCustomRetriever : IRetriever
+    {
+        private readonly IRagDocumentMapper<CustomVectorRecord> _mapper;
+
+        public FakeCustomRetriever(IRagDocumentMapper<CustomVectorRecord> mapper)
+        {
+            _mapper = mapper;
+        }
+
+        public Task<IEnumerable<RagDocument>> RetrieveAsync(string query, int topK, CancellationToken ct = default)
+        {
+            var record = new CustomVectorRecord
+            {
+                Id = "custom-1",
+                TextContent = "custom content",
+                Category = "test"
+            };
+            var doc = _mapper.FromRecord(record);
+            return Task.FromResult<IEnumerable<RagDocument>>(new[] { doc });
+        }
+    }
 }

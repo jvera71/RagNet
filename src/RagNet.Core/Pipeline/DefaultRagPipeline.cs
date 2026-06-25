@@ -139,9 +139,16 @@ public class DefaultRagPipeline : IRagPipeline
         var generator = _components.GeneratorResolver(context.Services);
         var documents = context.RetrievedDocuments;
 
-        await foreach (var fragment in generator
-            .GenerateStreamingAsync(query, documents, ct)
-            .WithCancellation(ct))
+        var stream = generator
+            .GenerateStreamingAsync(query, documents, ct);
+
+        var processors = context.Services.GetServices<IStreamingPostProcessor>();
+        foreach (var processor in processors)
+        {
+            stream = processor.ProcessAsync(stream, context.Properties);
+        }
+
+        await foreach (var fragment in stream.WithCancellation(ct))
         {
             yield return fragment;
         }

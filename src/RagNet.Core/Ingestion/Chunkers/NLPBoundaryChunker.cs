@@ -114,7 +114,7 @@ public class NLPBoundaryChunker : ISemanticChunker
         {
             currentTitle = node.Content;
         }
-        else if (node.NodeType == DocumentNodeType.Paragraph || node.NodeType == DocumentNodeType.ListItem || node.NodeType == DocumentNodeType.Table)
+        else if (node.NodeType == DocumentNodeType.Paragraph || node.NodeType == DocumentNodeType.ListItem || node.NodeType == DocumentNodeType.Table || node.NodeType == DocumentNodeType.Quote || node.NodeType == DocumentNodeType.CodeBlock)
         {
             if (!string.IsNullOrWhiteSpace(node.Content))
             {

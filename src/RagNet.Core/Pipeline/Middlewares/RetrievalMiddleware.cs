@@ -51,12 +51,16 @@ public class RetrievalMiddleware
                 ? context.TransformedQueries 
                 : new[] { context.OriginalQuery };
 
-            // Search with each query
-            foreach (var query in queriesToRun)
+            // Search with each query in parallel
+            var tasks = queriesToRun.Select(async query =>
             {
                 var docs = await _retriever.RetrieveAsync(query, _topK, context.CancellationToken);
-                allDocs.AddRange(docs);
-            }
+                lock (allDocs)
+                {
+                    allDocs.AddRange(docs);
+                }
+            });
+            await Task.WhenAll(tasks);
 
             // Deduplicate by Id
             context.RetrievedDocuments = allDocs

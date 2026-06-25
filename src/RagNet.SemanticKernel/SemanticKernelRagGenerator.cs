@@ -98,22 +98,64 @@ public class SemanticKernelRagGenerator : IRagGenerator
 
         // Streaming via SK
         var streamingResult = _kernel.InvokePromptStreamingAsync(prompt, cancellationToken: ct);
+        var accumulatedText = new StringBuilder();
 
         await foreach (var chunk in streamingResult.WithCancellation(ct))
         {
+            var chunkText = chunk.ToString() ?? string.Empty;
+            accumulatedText.Append(chunkText);
             yield return new StreamingRagResponse
             {
-                ContentFragment = chunk.ToString(),
+                ContentFragment = chunkText,
                 IsComplete = false
             };
         }
 
-        // Final fragment with citations
+        var finalAnswer = accumulatedText.ToString();
+        var citations = ExtractCitations(fittedContext, finalAnswer);
+
+        if (SelfRagEnabled)
+        {
+            var mockResponse = new RagResponse
+            {
+                Answer = finalAnswer,
+                Citations = citations,
+                ExecutionMetadata = new Dictionary<string, object>()
+            };
+
+            var validatedResponse = await ValidateSelfRag(mockResponse, query, fittedContext, ct);
+
+            if (validatedResponse.Answer != finalAnswer)
+            {
+                string diff;
+                if (validatedResponse.Answer.StartsWith(finalAnswer))
+                {
+                    diff = validatedResponse.Answer.Substring(finalAnswer.Length);
+                }
+                else
+                {
+                    diff = $"\n\n[Warning: Initial answer failed Self-RAG validation. Regenerated answer]:\n{validatedResponse.Answer}";
+                }
+
+                if (!string.IsNullOrEmpty(diff))
+                {
+                    yield return new StreamingRagResponse
+                    {
+                        ContentFragment = diff,
+                        IsComplete = false
+                    };
+                }
+            }
+
+            citations = validatedResponse.Citations;
+        }
+
+        // Final fragment with citations based on actual references in generated answer
         yield return new StreamingRagResponse
         {
             ContentFragment = string.Empty,
             IsComplete = true,
-            Citations = ExtractCitations(fittedContext)
+            Citations = citations
         };
     }
 

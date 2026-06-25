@@ -112,6 +112,134 @@ public class PdfDocumentParser : IDocumentParser
             return new List<(string, double)>();
         }
 
+        // Project words on X-axis to find if there is a vertical gutter (indicating a 2-column layout)
+        double minX = words.Min(w => w.BoundingBox.Left);
+        double maxX = words.Max(w => w.BoundingBox.Right);
+        double span = maxX - minX;
+
+        // Only check for columns if there are enough words and the span is significant
+        if (words.Count > 20 && span > 100)
+        {
+            // We divide the horizontal span into 100 bins
+            const int numBins = 100;
+            int[] wordCountsInBin = new int[numBins];
+            double binWidth = span / numBins;
+
+            foreach (var word in words)
+            {
+                int startBin = (int)Math.Floor((word.BoundingBox.Left - minX) / binWidth);
+                int endBin = (int)Math.Floor((word.BoundingBox.Right - minX) / binWidth);
+
+                startBin = Math.Clamp(startBin, 0, numBins - 1);
+                endBin = Math.Clamp(endBin, 0, numBins - 1);
+
+                for (int b = startBin; b <= endBin; b++)
+                {
+                    wordCountsInBin[b]++;
+                }
+            }
+
+            // A gutter is a vertical strip near the middle (35% to 65% of the page width)
+            // where there are almost no words (e.g., at most 1 or 2 words crossing, like lines or spans).
+            // Let's look for a valley in that range.
+            int startCheckBin = (int)(numBins * 0.35);
+            int endCheckBin = (int)(numBins * 0.65);
+
+            int bestGutterBin = -1;
+            int minBinCount = int.MaxValue;
+            int continuousZeroBins = 0;
+            int maxContinuousZeroBins = 0;
+            int zeroBinStart = -1;
+            int bestZeroBinStart = -1;
+
+            for (int b = startCheckBin; b <= endCheckBin; b++)
+            {
+                if (wordCountsInBin[b] == 0)
+                {
+                    if (continuousZeroBins == 0)
+                    {
+                        zeroBinStart = b;
+                    }
+                    continuousZeroBins++;
+                    if (continuousZeroBins > maxContinuousZeroBins)
+                    {
+                        maxContinuousZeroBins = continuousZeroBins;
+                        bestZeroBinStart = zeroBinStart;
+                    }
+                }
+                else
+                {
+                    continuousZeroBins = 0;
+                }
+
+                if (wordCountsInBin[b] < minBinCount)
+                {
+                    minBinCount = wordCountsInBin[b];
+                    bestGutterBin = b;
+                }
+            }
+
+            // If we found a continuous sequence of zero bins of at least 3% of the page span,
+            // or if the minimum count bin in the center has extremely low overlap (e.g., <= 1 word)
+            // compared to average text densities, we treat it as a column divider.
+            double gutterX = -1;
+            if (maxContinuousZeroBins >= 3) // At least 3% of span is completely empty
+            {
+                int midBin = bestZeroBinStart + (maxContinuousZeroBins / 2);
+                gutterX = minX + (midBin * binWidth);
+            }
+            else if (minBinCount <= 1) // Gutter has at most 1 word overlapping
+            {
+                gutterX = minX + (bestGutterBin * binWidth);
+            }
+
+            if (gutterX > 0)
+            {
+                // Split words into left and right columns
+                var leftColumnWords = words.Where(w => w.BoundingBox.Right <= gutterX).ToList();
+                var rightColumnWords = words.Where(w => w.BoundingBox.Left >= gutterX).ToList();
+                
+                // Words that cross the gutter or are ambiguous are assigned to the column where they have the most overlap
+                var crossingWords = words.Where(w => w.BoundingBox.Left < gutterX && w.BoundingBox.Right > gutterX).ToList();
+                foreach (var word in crossingWords)
+                {
+                    double leftOverlap = gutterX - word.BoundingBox.Left;
+                    double rightOverlap = word.BoundingBox.Right - gutterX;
+                    if (leftOverlap > rightOverlap)
+                    {
+                        leftColumnWords.Add(word);
+                    }
+                    else
+                    {
+                        rightColumnWords.Add(word);
+                    }
+                }
+
+                // If both columns have significant content, reconstruct them separately and concatenate the lines
+                if (leftColumnWords.Count > 5 && rightColumnWords.Count > 5)
+                {
+                    var leftLines = ReconstructLinesFromWords(leftColumnWords);
+                    var rightLines = ReconstructLinesFromWords(rightColumnWords);
+                    
+                    var combinedLines = new List<(string, double)>();
+                    combinedLines.AddRange(leftLines);
+                    combinedLines.AddRange(rightLines);
+                    return combinedLines;
+                }
+            }
+        }
+
+        // Default: treat as single column
+        return ReconstructLinesFromWords(words);
+    }
+
+    private static List<(string Text, double FontSize)> ReconstructLinesFromWords(List<Word> words)
+    {
+        if (words.Count == 0)
+        {
+            return new List<(string, double)>();
+        }
+
         // Group words into lines by their vertical baseline (top-to-bottom), then order left-to-right.
         var ordered = words
             .OrderByDescending(w => w.BoundingBox.Bottom)

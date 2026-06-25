@@ -62,7 +62,8 @@ DOCUMENTS:
         try
         {
             // 2. Ask LLM to score
-            var response = await _chatClient.GetResponseAsync(prompt, cancellationToken: ct);
+            var options = new ChatOptions { ResponseFormat = ChatResponseFormat.Json };
+            var response = await _chatClient.GetResponseAsync(prompt, options, cancellationToken: ct);
             RagNetMetrics.LlmCallsTotal.Add(1, new KeyValuePair<string, object?>("operation", "llm_rerank"));
             var json = ExtractJson(response.Text ?? string.Empty);
             

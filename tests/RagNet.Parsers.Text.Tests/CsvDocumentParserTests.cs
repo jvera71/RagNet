@@ -53,4 +53,29 @@ public class CsvDocumentParserTests
 
         root.Children.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task ParseAsync_SlicesLargeCsv_AndRepeatsHeaders()
+    {
+        // Arrange
+        var csv = "header1,header2\nrow1,1\nrow2,2\nrow3,3\nrow4,4";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        var parser = new CsvDocumentParser(2);
+
+        // Act
+        var root = await parser.ParseAsync(stream, "large.csv");
+
+        // Assert
+        root.Children.Should().HaveCount(2);
+
+        var firstTable = root.Children.ElementAt(0);
+        firstTable.NodeType.Should().Be(DocumentNodeType.Table);
+        firstTable.Content.Replace("\r\n", "\n").Should().Be("header1 | header2\nrow1 | 1\nrow2 | 2");
+        firstTable.Metadata["chunkIndex"].Should().Be(1);
+
+        var secondTable = root.Children.ElementAt(1);
+        secondTable.NodeType.Should().Be(DocumentNodeType.Table);
+        secondTable.Content.Replace("\r\n", "\n").Should().Be("header1 | header2\nrow3 | 3\nrow4 | 4");
+        secondTable.Metadata["chunkIndex"].Should().Be(2);
+    }
 }

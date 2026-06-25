@@ -97,4 +97,54 @@ public class NLPBoundaryChunkerTests
         
         hasOverlap.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task ChunkAsync_DoesNotDiscardQuotesAndCodeBlocks()
+    {
+        // Arrange
+        var options = Microsoft.Extensions.Options.Options.Create(new NLPBoundaryChunkerOptions
+        {
+            MaxChunkSize = 1000,
+            MinChunkSize = 1,
+            OverlapSentences = 0,
+            IncludeSectionTitle = false
+        });
+
+        var chunker = new NLPBoundaryChunker(options);
+
+        var quoteNode = new DocumentNode
+        {
+            NodeType = DocumentNodeType.Quote,
+            Content = "This is a blockquote content."
+        };
+
+        var codeNode = new DocumentNode
+        {
+            NodeType = DocumentNodeType.CodeBlock,
+            Content = "console.log('code');"
+        };
+
+        var tableNode = new DocumentNode
+        {
+            NodeType = DocumentNodeType.Table,
+            Content = "Header | Value\nData | 123"
+        };
+
+        var root = new DocumentNode
+        {
+            NodeType = DocumentNodeType.Document,
+            Content = "Root",
+            Children = new[] { quoteNode, codeNode, tableNode }
+        };
+
+        // Act
+        var results = (await chunker.ChunkAsync(root)).ToList();
+
+        // Assert
+        results.Should().ContainSingle();
+        var chunk = results[0];
+        chunk.Content.Should().Contain("This is a blockquote content.");
+        chunk.Content.Should().Contain("console.log('code');");
+        chunk.Content.Should().Contain("Header | Value\nData | 123");
+    }
 }

@@ -72,9 +72,16 @@ public class WordDocumentParser : IDocumentParser
         var style = paragraph.ParagraphProperties?.ParagraphStyleId?.Val?.Value;
         int level = 0;
 
-        if (style != null && style.StartsWith("Heading"))
+        if (style != null)
         {
-            if (int.TryParse(style.Replace("Heading", ""), out int parsedLevel))
+            // Normalize style ID to check if it represents a heading (handles English and localized Spanish heading styles)
+            string normalizedStyle = style.Replace(" ", "")
+                                          .Replace("Heading", "H")
+                                          .Replace("Títulode", "H")
+                                          .Replace("Título", "H")
+                                          .Replace("Titulo", "H");
+
+            if (normalizedStyle.StartsWith("H") && int.TryParse(normalizedStyle.Substring(1), out int parsedLevel))
             {
                 level = parsedLevel;
             }

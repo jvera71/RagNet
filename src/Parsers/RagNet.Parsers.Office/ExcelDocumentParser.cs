@@ -88,10 +88,23 @@ public class ExcelDocumentParser : IDocumentParser
         foreach (var row in rows)
         {
             var rowContent = new List<string>();
+            int currentColumnIndex = 0;
             foreach (var cell in row.Elements<Cell>())
             {
+                var cellRef = cell.CellReference?.Value;
+                if (!string.IsNullOrEmpty(cellRef))
+                {
+                    int targetColumnIndex = GetColumnIndex(cellRef);
+                    while (currentColumnIndex < targetColumnIndex)
+                    {
+                        rowContent.Add(string.Empty);
+                        currentColumnIndex++;
+                    }
+                }
+
                 var cellValue = GetCellValue(cell, sharedStringTable);
                 rowContent.Add(cellValue);
+                currentColumnIndex++;
             }
             if (rowContent.Any(c => !string.IsNullOrWhiteSpace(c)))
             {
@@ -108,6 +121,17 @@ public class ExcelDocumentParser : IDocumentParser
             Level = 2,
             Children = new List<DocumentNode>()
         };
+    }
+
+    private static int GetColumnIndex(string cellReference)
+    {
+        var columnLetter = new string(cellReference.TakeWhile(char.IsLetter).ToArray());
+        int columnIndex = 0;
+        foreach (char c in columnLetter)
+        {
+            columnIndex = columnIndex * 26 + (c - 'A' + 1);
+        }
+        return columnIndex - 1;
     }
 
     private string GetCellValue(Cell cell, SharedStringTable? sharedStringTable)

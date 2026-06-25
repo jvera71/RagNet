@@ -4,6 +4,8 @@ using Microsoft.Extensions.VectorData;
 using RagNet.Abstractions;
 using RagNet.Core.Models;
 using RagNet.Core.Pipeline;
+using Microsoft.Extensions.AI;
+using RagNet.Core.Security;
 
 namespace RagNet;
 
@@ -11,17 +13,17 @@ namespace RagNet;
 /// Root configuration builder for the RagNet ecosystem.
 /// Provides methods to configure ingestion and named RAG pipelines.
 /// </summary>
-public class RagBuilder
+public class RagBuilder<TRecord> where TRecord : class
 {
-    private readonly IServiceCollection _services;
-    private readonly Dictionary<string, RagPipelineBuilder> _pipelines = new();
-    private IngestionPipelineBuilder? _ingestion;
-    private string _collectionName = "ragnet-documents";
-    private int? _vectorDimensions;
-    private string? _distanceFunction;
+    protected readonly IServiceCollection _services;
+    protected readonly Dictionary<string, RagPipelineBuilder<TRecord>> _pipelines = new();
+    protected IngestionPipelineBuilder<TRecord>? _ingestion;
+    protected string _collectionName = "ragnet-documents";
+    protected int? _vectorDimensions;
+    protected string? _distanceFunction;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="RagBuilder"/> class.
+    /// Initializes a new instance of the <see cref="RagBuilder{TRecord}"/> class.
     /// </summary>
     /// <param name="services">The service collection to configure.</param>
     internal RagBuilder(IServiceCollection services)
@@ -34,9 +36,9 @@ public class RagBuilder
     /// </summary>
     /// <param name="configure">The action to configure the ingestion pipeline.</param>
     /// <returns>The current builder instance.</returns>
-    public RagBuilder AddIngestion(Action<IngestionPipelineBuilder> configure)
+    public RagBuilder<TRecord> AddIngestion(Action<IngestionPipelineBuilder<TRecord>> configure)
     {
-        _ingestion = new IngestionPipelineBuilder(_services, name => _collectionName = name);
+        _ingestion = new IngestionPipelineBuilder<TRecord>(_services, name => _collectionName = name);
         configure(_ingestion);
         return this;
     }
@@ -51,7 +53,7 @@ public class RagBuilder
     /// <param name="vectorDimensions">Optional embedding vector dimension (e.g. 768, 1024, 3072).</param>
     /// <param name="distanceFunction">Optional distance function (defaults to cosine similarity).</param>
     /// <returns>The current builder instance.</returns>
-    public RagBuilder UseCollection(string collectionName, int? vectorDimensions = null, string? distanceFunction = null)
+    public RagBuilder<TRecord> UseCollection(string collectionName, int? vectorDimensions = null, string? distanceFunction = null)
     {
         if (!string.IsNullOrWhiteSpace(collectionName))
         {
@@ -74,9 +76,9 @@ public class RagBuilder
     /// <param name="name">The name of the pipeline (e.g. "default", "fast").</param>
     /// <param name="configure">The action to configure the named pipeline.</param>
     /// <returns>The current builder instance.</returns>
-    public RagBuilder AddPipeline(string name, Action<RagPipelineBuilder> configure)
+    public RagBuilder<TRecord> AddPipeline(string name, Action<RagPipelineBuilder<TRecord>> configure)
     {
-        var pipelineBuilder = new RagPipelineBuilder(_services);
+        var pipelineBuilder = new RagPipelineBuilder<TRecord>(_services);
         configure(pipelineBuilder);
         _pipelines[name] = pipelineBuilder;
         return this;
@@ -91,18 +93,48 @@ public class RagBuilder
         // IOptions&lt;T&gt; resolve to defaults even when not explicitly configured.
         _services.AddOptions();
 
+        // 1. Resolve mapper. If not registered, register DefaultRagDocumentMapper if TRecord is DefaultRagVectorRecord.
+        if (typeof(TRecord) == typeof(DefaultRagVectorRecord))
+        {
+            _services.TryAddTransient<IRagDocumentMapper<DefaultRagVectorRecord>, DefaultRagDocumentMapper>();
+        }
+
+        _services.TryAddTransient<IInputSanitizer, DefaultInputSanitizer>();
+
         // Register the default vector store collection resolved from the registered VectorStore.
         // Uses TryAdd so callers can override with their own strongly-typed record/collection.
         var collectionName = _collectionName;
-        var vectorDimensions = _vectorDimensions;
         var distanceFunction = _distanceFunction;
-        _services.TryAddTransient<VectorStoreCollection<string, DefaultRagVectorRecord>>(sp =>
+        _services.TryAddTransient<VectorStoreCollection<string, TRecord>>(sp =>
         {
             var store = sp.GetRequiredService<VectorStore>();
-            var definition = vectorDimensions.HasValue
-                ? RagNetVectorSchema.CreateDocumentDefinition(vectorDimensions.Value, distanceFunction)
-                : null;
-            return store.GetCollection<string, DefaultRagVectorRecord>(collectionName, definition);
+            int dims = 1536;
+            if (_vectorDimensions.HasValue)
+            {
+                dims = _vectorDimensions.Value;
+            }
+            else
+            {
+                var embeddings = sp.GetService<IEmbeddingGenerator<string, Embedding<float>>>();
+                if (embeddings != null)
+                {
+                    try
+                    {
+                        var dummy = embeddings.GenerateAsync("").GetAwaiter().GetResult();
+                        if (dummy.Vector.Length > 0)
+                        {
+                            dims = dummy.Vector.Length;
+                        }
+                    }
+                    catch
+                    {
+                        // Fallback on exception (e.g. model offline during startup)
+                    }
+                }
+            }
+
+            var definition = RagNetVectorSchema.CreateDocumentDefinition(dims, distanceFunction);
+            return store.GetCollection<string, TRecord>(collectionName, definition);
         });
 
         // Register IRagPipelineFactory with all the configured pipelines
@@ -140,12 +172,58 @@ public class RagBuilder
         ValidateConfiguration();
     }
 
-    private void ValidateConfiguration()
+    protected void ValidateConfiguration()
     {
         if (_pipelines.Count == 0 && _ingestion == null)
         {
             throw new InvalidOperationException(
                 "RagNet: You must configure at least one RAG pipeline or the ingestion pipeline.");
         }
+    }
+}
+
+/// <summary>
+/// Root configuration builder for the RagNet ecosystem (DefaultRagVectorRecord version).
+/// Provides methods to configure ingestion and named RAG pipelines.
+/// </summary>
+public class RagBuilder : RagBuilder<DefaultRagVectorRecord>
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="RagBuilder"/> class.
+    /// </summary>
+    /// <param name="services">The service collection to configure.</param>
+    internal RagBuilder(IServiceCollection services) : base(services)
+    {
+    }
+
+    /// <summary>
+    /// Configures the document ingestion pipeline.
+    /// </summary>
+    public RagBuilder AddIngestion(Action<IngestionPipelineBuilder> configure)
+    {
+        var ingestionBuilder = new IngestionPipelineBuilder(_services, name => _collectionName = name);
+        configure(ingestionBuilder);
+        _ingestion = ingestionBuilder;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the vector store collection name used by both ingestion and retrieval.
+    /// </summary>
+    public new RagBuilder UseCollection(string collectionName, int? vectorDimensions = null, string? distanceFunction = null)
+    {
+        base.UseCollection(collectionName, vectorDimensions, distanceFunction);
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a named RAG pipeline.
+    /// </summary>
+    public RagBuilder AddPipeline(string name, Action<RagPipelineBuilder> configure)
+    {
+        var pipelineBuilder = new RagPipelineBuilder(_services);
+        configure(pipelineBuilder);
+        _pipelines[name] = pipelineBuilder;
+        return this;
     }
 }

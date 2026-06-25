@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
@@ -9,14 +10,8 @@ namespace RagNet.Core.Retrieval.Retrievers;
 
 /// <summary>
 /// Lexical (keyword) retriever based on BM25 scoring.
-/// <para>
-/// Microsoft.Extensions.VectorData does not expose a provider-agnostic full-text/BM25 API,
-/// so this retriever fetches a candidate pool via vector search and re-ranks it with a
-/// BM25-style lexical score over the document content. This yields a genuine lexical ranking
-/// signal that complements pure vector similarity when fused in <see cref="HybridRetriever"/>.
-/// </para>
 /// </summary>
-public class KeywordRetriever : IRetriever
+public class KeywordRetriever<TRecord> : IRetriever where TRecord : class
 {
     // Standard BM25 parameters.
     private const double K1 = 1.5;
@@ -25,32 +20,28 @@ public class KeywordRetriever : IRetriever
     private static readonly Regex TokenRegex = new(@"[\p{L}\p{Nd}]+", RegexOptions.Compiled);
 
     private readonly IEmbeddingGenerator<string, Embedding<float>> _embeddingGenerator;
-    private readonly VectorStoreCollection<string, DefaultRagVectorRecord> _collection;
+    private readonly VectorStoreCollection<string, TRecord> _collection;
+    private readonly IRagDocumentMapper<TRecord> _mapper;
     private readonly int _candidatePoolMultiplier;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="KeywordRetriever"/> class.
+    /// Initializes a new instance of the <see cref="KeywordRetriever{TRecord}"/> class.
     /// </summary>
-    /// <param name="embeddingGenerator">Generator used to fetch the candidate pool.</param>
-    /// <param name="collection">The vector store collection.</param>
-    /// <param name="candidatePoolMultiplier">How many candidates per requested result to score lexically.</param>
     public KeywordRetriever(
         IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
-        VectorStoreCollection<string, DefaultRagVectorRecord> collection,
+        VectorStoreCollection<string, TRecord> collection,
+        IRagDocumentMapper<TRecord> mapper,
         int candidatePoolMultiplier = 5)
     {
         _embeddingGenerator = embeddingGenerator;
         _collection = collection;
+        _mapper = mapper;
         _candidatePoolMultiplier = Math.Max(1, candidatePoolMultiplier);
     }
 
     /// <summary>
     /// Searches for and returns the most relevant documents for the given query using BM25 scoring.
     /// </summary>
-    /// <param name="query">Original user query.</param>
-    /// <param name="topK">Maximum number of documents to return.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>Documents ordered by descending lexical (BM25) relevance.</returns>
     public async Task<IEnumerable<RagDocument>> RetrieveAsync(string query, int topK, CancellationToken ct = default)
     {
         var queryTerms = Tokenize(query);
@@ -67,12 +58,12 @@ public class KeywordRetriever : IRetriever
         var searchResults = _collection.SearchAsync(
             queryEmbedding.Vector,
             poolSize,
-            new VectorSearchOptions<DefaultRagVectorRecord>(),
+            new VectorSearchOptions<TRecord>(),
             ct);
 
         await foreach (var result in searchResults.WithCancellation(ct))
         {
-            candidates.Add(MapToRagDocument(result.Record));
+            candidates.Add(_mapper.FromRecord(result.Record));
         }
 
         if (candidates.Count == 0)
@@ -157,33 +148,22 @@ public class KeywordRetriever : IRetriever
         }
         return tokens;
     }
+}
 
-    private static RagDocument MapToRagDocument(DefaultRagVectorRecord record)
+/// <summary>
+/// Lexical (keyword) retriever based on BM25 scoring (DefaultRagVectorRecord version).
+/// </summary>
+public class KeywordRetriever : KeywordRetriever<DefaultRagVectorRecord>
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="KeywordRetriever"/> class.
+    /// </summary>
+    public KeywordRetriever(
+        IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
+        VectorStoreCollection<string, DefaultRagVectorRecord> collection,
+        IRagDocumentMapper<DefaultRagVectorRecord> mapper,
+        int candidatePoolMultiplier = 5)
+        : base(embeddingGenerator, collection, mapper, candidatePoolMultiplier)
     {
-        Dictionary<string, object> metadata = new();
-        if (!string.IsNullOrEmpty(record.MetadataJson))
-        {
-            metadata = JsonSerializer.Deserialize<Dictionary<string, object>>(record.MetadataJson) ?? new();
-        }
-
-        metadata["source"] = record.Source;
-        metadata["section"] = record.Section;
-        metadata["summary"] = record.Summary;
-
-        if (!string.IsNullOrEmpty(record.Keywords))
-        {
-            metadata["keywords"] = record.Keywords.Split(", ", StringSplitOptions.RemoveEmptyEntries);
-        }
-
-        if (!string.IsNullOrEmpty(record.EntitiesJson))
-        {
-            metadata["entities"] = JsonSerializer.Deserialize<string[]>(record.EntitiesJson) ?? Array.Empty<string>();
-        }
-
-        return new RagDocument(
-            Id: record.Id,
-            Content: record.Content,
-            Vector: record.Vector,
-            Metadata: metadata);
     }
 }

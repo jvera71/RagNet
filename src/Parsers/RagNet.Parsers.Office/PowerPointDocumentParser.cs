@@ -77,24 +77,57 @@ public class PowerPointDocumentParser : IDocumentParser
             return;
         }
 
-        // Each paragraph (a:p) becomes a text block; runs (a:t) are concatenated.
-        var blocks = new List<string>();
-        foreach (var paragraph in slidePart.Slide.Descendants<A.Paragraph>())
-        {
-            var text = string.Concat(paragraph.Descendants<A.Text>().Select(t => t.Text));
-            if (!string.IsNullOrWhiteSpace(text))
+        string? title = null;
+        var titleShape = slidePart.Slide.Descendants<Shape>()
+            .FirstOrDefault(s => 
             {
-                blocks.Add(text.Trim());
+                var type = s.NonVisualShapeProperties?.ApplicationNonVisualDrawingProperties?.PlaceholderShape?.Type?.Value;
+                return type == PlaceholderValues.Title || type == PlaceholderValues.CenteredTitle;
+            });
+
+        if (titleShape != null)
+        {
+            var paragraphs = titleShape.Descendants<A.Paragraph>();
+            var titleText = string.Join(" ", paragraphs.Select(p => string.Concat(p.Descendants<A.Text>().Select(t => t.Text)).Trim())).Trim();
+            if (!string.IsNullOrWhiteSpace(titleText))
+            {
+                title = titleText;
             }
         }
 
-        if (blocks.Count == 0)
+        // Get paragraphs not belonging to the title shape
+        var bodyBlocks = new List<string>();
+        foreach (var paragraph in slidePart.Slide.Descendants<A.Paragraph>())
         {
-            return;
+            if (titleShape != null && titleShape.Descendants<A.Paragraph>().Contains(paragraph))
+            {
+                continue;
+            }
+
+            var text = string.Concat(paragraph.Descendants<A.Text>().Select(t => t.Text));
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                bodyBlocks.Add(text.Trim());
+            }
         }
 
-        // First block is the slide title; the rest is body content.
-        var title = blocks[0];
+        if (title == null)
+        {
+            if (bodyBlocks.Count == 0)
+            {
+                if (slidePart.NotesSlidePart == null)
+                {
+                    return;
+                }
+                title = "Untitled Slide";
+            }
+            else
+            {
+                title = bodyBlocks[0];
+                bodyBlocks.RemoveAt(0);
+            }
+        }
+
         var sectionNode = new DocumentNode
         {
             NodeType = DocumentNodeType.Section,
@@ -114,12 +147,12 @@ public class PowerPointDocumentParser : IDocumentParser
         };
         ((List<DocumentNode>)sectionNode.Children).Add(headingNode);
 
-        if (blocks.Count > 1)
+        if (bodyBlocks.Count > 0)
         {
             var body = new StringBuilder();
-            for (int i = 1; i < blocks.Count; i++)
+            foreach (var block in bodyBlocks)
             {
-                body.AppendLine(blocks[i]);
+                body.AppendLine(block);
             }
 
             var paragraphNode = new DocumentNode
@@ -131,6 +164,39 @@ public class PowerPointDocumentParser : IDocumentParser
                 Children = new List<DocumentNode>()
             };
             ((List<DocumentNode>)sectionNode.Children).Add(paragraphNode);
+        }
+
+        // Process Speaker Notes
+        var notesSlidePart = slidePart.NotesSlidePart;
+        if (notesSlidePart?.NotesSlide != null)
+        {
+            var notesBlocks = new List<string>();
+            foreach (var paragraph in notesSlidePart.NotesSlide.Descendants<A.Paragraph>())
+            {
+                var text = string.Concat(paragraph.Descendants<A.Text>().Select(t => t.Text));
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    notesBlocks.Add(text.Trim());
+                }
+            }
+
+            if (notesBlocks.Count > 0)
+            {
+                var notesContent = string.Join("\n", notesBlocks);
+                var notesNode = new DocumentNode
+                {
+                    NodeType = DocumentNodeType.Paragraph,
+                    Content = notesContent,
+                    Level = 2,
+                    Metadata = new Dictionary<string, object>
+                    {
+                        { "slide", slideNumber },
+                        { "isNotes", true }
+                    },
+                    Children = new List<DocumentNode>()
+                };
+                ((List<DocumentNode>)sectionNode.Children).Add(notesNode);
+            }
         }
 
         ((List<DocumentNode>)rootNode.Children).Add(sectionNode);
